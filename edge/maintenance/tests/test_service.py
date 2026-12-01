@@ -8,6 +8,7 @@ from maintenance.domain.reading import MachineReading
 from maintenance.ports import LockoutStoreError
 from maintenance.service import MaintenanceService
 
+# Máquina → tipo de producto (L/M/H): la configuración con la que arranca el nodo
 MACHINES = {"trituradora-01": "H", "cinta-02": "L"}
 MACHINE_IDS = list(MACHINES)
 THRESHOLD = 0.7
@@ -38,6 +39,7 @@ class FakeEventPublisher:
 
 
 class FakeLockoutStore:
+    """Almacén de candados en memoria. Puede simular un fallo al leer o al escribir."""
 
     def __init__(
         self,
@@ -48,7 +50,7 @@ class FakeLockoutStore:
         self.locked = set(locked or ())
         self.fail_on_load = fail_on_load
         self.fail_on_save = fail_on_save
-        self.saved: list[set[str]] = [] 
+        self.saved: list[set[str]] = []  # Historial de guardados, para comprobar cuándo se escribe
 
     def load(self) -> set[str]:
         if self.fail_on_load:
@@ -62,13 +64,26 @@ class FakeLockoutStore:
         self.saved.append(set(locked_machine_ids))
 
 
+class FakeActuator:
+    """Actuador que anota cada orden recibida, en orden."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def set_running(self, machine_id: str, running: bool) -> None:
+        self.calls.append(("set_running", machine_id, running))
+
+    def replace_tool(self, machine_id: str) -> None:
+        self.calls.append(("replace_tool", machine_id))
+
+
 class FakePredictor:
     """Predictor con la probabilidad fijada por tipo de producto. Puede simular un fallo."""
 
     def __init__(self) -> None:
         self.probabilities = {"L": 0.1, "M": 0.1, "H": 0.1}
         self.fail = False
-        self.calls: list[str] = []  
+        self.calls: list[str] = []  # Tipo de producto de cada predicción, en orden
 
     def predict(self, reading: MachineReading, product_type: str) -> FailurePrediction:
         self.calls.append(product_type)
@@ -105,6 +120,11 @@ def store() -> FakeLockoutStore:
 
 
 @pytest.fixture
+def actuator() -> FakeActuator:
+    return FakeActuator()
+
+
+@pytest.fixture
 def predictor() -> FakePredictor:
     return FakePredictor()
 
@@ -114,10 +134,13 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
-def build_service(publisher, store, predictor=None, clock=None) -> MaintenanceService:
+def build_service(
+    publisher, store, predictor=None, clock=None, actuator=None
+) -> MaintenanceService:
     return MaintenanceService(
         MACHINES,
         FakeSensorReader(),
+        actuator or FakeActuator(),
         predictor or FakePredictor(),
         publisher,
         store,
@@ -127,8 +150,8 @@ def build_service(publisher, store, predictor=None, clock=None) -> MaintenanceSe
 
 
 @pytest.fixture
-def service(publisher, store, predictor, clock) -> MaintenanceService:
-    return build_service(publisher, store, predictor, clock)
+def service(publisher, store, predictor, clock, actuator) -> MaintenanceService:
+    return build_service(publisher, store, predictor, clock, actuator)
 
 
 # --- latido: telemetría ----------------------------------------------------------
@@ -163,7 +186,7 @@ def test_stopped_machine_reports_zero_speed_and_torque(service, publisher):
     _, values = publisher.telemetry[0]
     assert values["velocidad_rpm"] == 0
     assert values["torque_nm"] == 0
-    assert values["temperatura_aire_k"] == 298.1  
+    assert values["temperatura_aire_k"] == 298.1  # la temperatura no desaparece al parar
     assert values["modo_operacion"] == "parada"
 
 
@@ -202,7 +225,7 @@ def test_emergency_stop_affects_every_machine(service, publisher):
     service.handle_emergency("cmd-e", "estop")
     assert service.state_of("trituradora-01") == MachineState.EMERGENCY
     assert service.state_of("cinta-02") == MachineState.EMERGENCY
-    assert len(publisher.responses) == 2  
+    assert len(publisher.responses) == 2  # un ACK por máquina
 
 
 def test_start_after_emergency_is_rejected(service, publisher):
@@ -245,7 +268,7 @@ def test_end_maintenance_unlocks_machine_and_saves_lockouts(service, store):
 
 
 def test_rejected_lockout_command_does_not_touch_the_store(service, publisher, store):
-    service.handle_command("trituradora-01", "cmd-1", "iniciar_mantenimiento") 
+    service.handle_command("trituradora-01", "cmd-1", "iniciar_mantenimiento")  # está en marcha
     _, _, outcome, _ = publisher.responses[-1]
     assert outcome == "rechazado"
     assert store.saved == []
@@ -254,6 +277,7 @@ def test_rejected_lockout_command_does_not_touch_the_store(service, publisher, s
 def test_lockouts_are_restored_on_startup(publisher):
     service = build_service(publisher, FakeLockoutStore(locked={"cinta-02"}))
 
+    # Un candado restaurado implica máquina parada: nunca vuelve del reinicio en marcha
     assert service.is_locked_out("cinta-02")
     assert service.state_of("cinta-02") == MachineState.STOPPED
     assert not service.is_locked_out("trituradora-01")
@@ -267,6 +291,7 @@ def test_unreadable_store_locks_every_machine(publisher, caplog):
     with caplog.at_level(logging.CRITICAL):
         service = build_service(publisher, FakeLockoutStore(fail_on_load=True))
 
+    # Fail-safe: si no sabemos qué máquinas tienen candado, las bloqueamos todas
     assert all(service.is_locked_out(machine_id) for machine_id in MACHINE_IDS)
     assert any(record.levelno == logging.CRITICAL for record in caplog.records)
 
@@ -279,6 +304,7 @@ def test_save_failure_is_reported_as_error(publisher):
     _, _, outcome, detail = publisher.responses[-1]
     assert outcome == "error"
     assert detail
+    # El candado se mantiene en memoria: ante la duda, la máquina sigue protegida
     assert service.is_locked_out("trituradora-01")
 
 
@@ -293,6 +319,7 @@ def test_prediction_uses_each_machine_product_type(service, predictor):
 def test_only_operating_machines_are_predicted(service, predictor):
     service.handle_command("cinta-02", "cmd-1", "stop")
     service.tick()
+    # Una máquina parada da velocidad y par 0: el modelo nunca vio esos valores
     assert predictor.calls == ["H"]
 
 
@@ -348,10 +375,10 @@ def test_alert_is_repeated_after_cooldown(service, publisher, predictor, clock):
 
 def test_cooldown_is_per_machine(service, publisher, predictor, clock):
     predictor.probabilities["H"] = 0.9
-    service.tick()  
+    service.tick()  # alerta de la trituradora
     clock.now += 10.0
     predictor.probabilities["L"] = 0.9
-    service.tick()  
+    service.tick()  # la cinta avisa; la trituradora sigue en silencio
     assert [device_id for device_id, _ in publisher.alerts] == ["trituradora-01", "cinta-02"]
 
 
@@ -360,7 +387,71 @@ def test_predictor_failure_does_not_stop_telemetry(service, publisher, predictor
     with caplog.at_level(logging.ERROR):
         service.tick()
 
+    # La predicción es un aviso, no una función de seguridad: la telemetría sigue
     assert len(publisher.telemetry) == 2
     assert "probabilidad_fallo" not in publisher.telemetry[0][1]
     assert publisher.alerts == []
     assert any(record.levelno == logging.ERROR for record in caplog.records)
+
+
+# --- actuador: el dominio decide, el actuador ejecuta ------------------------------
+
+
+def test_startup_syncs_actuator_with_every_machine(service, actuator):
+    assert actuator.calls == [
+        ("set_running", "trituradora-01", True),
+        ("set_running", "cinta-02", True),
+    ]
+
+
+def test_startup_keeps_restored_lockout_machine_stopped(publisher):
+    actuator = FakeActuator()
+    build_service(publisher, FakeLockoutStore(locked={"cinta-02"}), actuator=actuator)
+    assert ("set_running", "cinta-02", False) in actuator.calls
+
+
+def test_stop_command_stops_the_physical_machine(service, actuator):
+    actuator.calls.clear()
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    assert actuator.calls == [("set_running", "trituradora-01", False)]
+
+
+def test_start_command_starts_the_physical_machine(service, actuator):
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    actuator.calls.clear()
+    service.handle_command("trituradora-01", "cmd-2", "start")
+    assert actuator.calls == [("set_running", "trituradora-01", True)]
+
+
+def test_rejected_command_does_not_touch_the_actuator(service, actuator):
+    service.handle_emergency("cmd-e", "estop")
+    actuator.calls.clear()
+    service.handle_command("trituradora-01", "cmd-1", "start")  # rechazado: emergencia
+    assert actuator.calls == []
+
+
+def test_emergency_stop_stops_every_physical_machine(service, actuator):
+    actuator.calls.clear()
+    service.handle_emergency("cmd-e", "estop")
+    assert actuator.calls == [
+        ("set_running", "trituradora-01", False),
+        ("set_running", "cinta-02", False),
+    ]
+
+
+def test_replace_tool_with_lockout_resets_the_tool(service, publisher, actuator):
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    service.handle_command("trituradora-01", "cmd-2", "iniciar_mantenimiento")
+    actuator.calls.clear()
+    service.handle_command("trituradora-01", "cmd-3", "sustituir_herramienta")
+    assert actuator.calls == [("replace_tool", "trituradora-01")]
+    assert publisher.responses[-1] == ("trituradora-01", "cmd-3", "ejecutado", "")
+
+
+def test_replace_tool_without_lockout_is_rejected(service, publisher, actuator):
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    actuator.calls.clear()
+    service.handle_command("trituradora-01", "cmd-2", "sustituir_herramienta")
+    _, _, outcome, _ = publisher.responses[-1]
+    assert outcome == "rechazado"
+    assert actuator.calls == []

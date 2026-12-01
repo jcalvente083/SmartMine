@@ -74,6 +74,8 @@ services:
       NODE_ID: nodo-mantenimiento
       MACHINE_TYPES: trituradora-01:H,cinta-02:L,molino-03:M
       TICK_INTERVAL_S: "1.0"
+      SIMULATOR: timeseries
+      SIM_SPEED: "0.25"
     volumes:
       - "maintenance_state:/app/data"
     depends_on:

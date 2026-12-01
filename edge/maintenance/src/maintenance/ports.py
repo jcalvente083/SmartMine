@@ -58,3 +58,27 @@ class LockoutStore(Protocol):
             LockoutStoreError: si no se puede escribir.
         """
         ...
+
+
+class MachineActuator(Protocol):
+    """Da órdenes a la máquina física: arrancar, parar y registrar el cambio de herramienta.
+
+    Es la pareja de SensorReader: aquel lee de la máquina y este actúa sobre ella.
+    Hoy lo implementa el simulador; mañana, una pasarela hacia un PLC real.
+    """
+
+    def set_running(self, machine_id: str, running: bool) -> None:
+        """Pone en marcha (True) o detiene (False) la máquina indicada.
+
+        El servicio lo llama solo después de que el dominio haya aceptado el comando:
+        el dominio decide y el actuador ejecuta.
+        """
+        ...
+
+    def replace_tool(self, machine_id: str) -> None:
+        """Registra que se ha montado una herramienta nueva: su desgaste vuelve a 0.
+
+        La herramienta la cambia una persona, con el candado LOTO puesto. El servicio
+        lo llama solo si el dominio ha autorizado la sustitución.
+        """
+        ...
