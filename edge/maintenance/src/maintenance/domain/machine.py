@@ -66,3 +66,12 @@ class Machine:
             return CommandResult(CommandOutcome.REJECTED, "No hay mantenimiento activo")
         self.locked_out = False
         return CommandResult(CommandOutcome.EXECUTED)
+
+    def replace_tool(self) -> CommandResult:
+        """Autoriza la sustitución de la herramienta: solo con el candado LOTO puesto."""
+        if not self.locked_out:
+            return CommandResult(
+                CommandOutcome.REJECTED,
+                "Sustituir la herramienta requiere el candado LOTO: inicia el mantenimiento primero"
+            )
+        return CommandResult(CommandOutcome.EXECUTED)

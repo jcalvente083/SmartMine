@@ -157,3 +157,31 @@ def test_end_maintenance_without_lockout_is_rejected():
     result = machine.end_maintenance()
     assert result.outcome == CommandOutcome.REJECTED
     assert result.detail
+
+# --- sustitución de herramienta ----------------------------------------------------
+
+
+def test_replace_tool_with_lockout_is_executed():
+    machine = Machine("trituradora-01", MachineState.STOPPED, locked_out=True)
+    assert machine.replace_tool().outcome == CommandOutcome.EXECUTED
+
+
+def test_replace_tool_keeps_the_lockout():
+    # Quitar el candado es una decisión aparte de quien lo puso: no ocurre solo
+    machine = Machine("trituradora-01", MachineState.STOPPED, locked_out=True)
+    machine.replace_tool()
+    assert machine.locked_out
+    assert machine.state == MachineState.STOPPED
+
+
+def test_replace_tool_without_lockout_is_rejected():
+    machine = Machine("trituradora-01", MachineState.STOPPED)
+    result = machine.replace_tool()
+    assert result.outcome == CommandOutcome.REJECTED
+    assert result.detail
+
+
+def test_replace_tool_on_running_machine_is_rejected_and_keeps_running():
+    machine = Machine("trituradora-01")
+    assert machine.replace_tool().outcome == CommandOutcome.REJECTED
+    assert machine.state == MachineState.OPERATING
