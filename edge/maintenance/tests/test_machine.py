@@ -158,6 +158,7 @@ def test_end_maintenance_without_lockout_is_rejected():
     assert result.outcome == CommandOutcome.REJECTED
     assert result.detail
 
+
 # --- sustitución de herramienta ----------------------------------------------------
 
 

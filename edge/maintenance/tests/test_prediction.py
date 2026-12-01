@@ -6,8 +6,8 @@ from maintenance.domain.prediction import FailurePrediction
 @pytest.mark.parametrize(
     ("probability", "expected"),
     [
-        (0.69, False),  
-        (0.70, True),  
+        (0.69, False),
+        (0.70, True),
         (0.95, True),
     ],
 )

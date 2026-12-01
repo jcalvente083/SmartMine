@@ -14,7 +14,6 @@ class ModelMismatchError(Exception):
 
 
 class LightGbmPredictor:
-
     def __init__(self, model_path: Path, metadata_path: Path, top_k: int = 3) -> None:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         self._threshold = float(metadata["threshold"])

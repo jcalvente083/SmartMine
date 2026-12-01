@@ -50,10 +50,10 @@ def test_corrupt_json_raises_store_error(path):
 @pytest.mark.parametrize(
     "content",
     [
-        '["trituradora-01"]',  
-        '{"otra_clave": []}',  
-        '{"maquinas_bloqueadas": "cinta-02"}',  
-        '{"maquinas_bloqueadas": [1, 2]}',  
+        '["trituradora-01"]',
+        '{"otra_clave": []}',
+        '{"maquinas_bloqueadas": "cinta-02"}',
+        '{"maquinas_bloqueadas": [1, 2]}',
     ],
 )
 def test_unexpected_format_raises_store_error(path, content):

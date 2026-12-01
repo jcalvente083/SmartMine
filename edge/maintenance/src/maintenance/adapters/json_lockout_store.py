@@ -9,7 +9,6 @@ _KEY = "maquinas_bloqueadas"
 
 
 class JsonFileLockoutStore:
-
     def __init__(self, path: Path) -> None:
         self._path = path
 
@@ -48,8 +47,8 @@ class JsonFileLockoutStore:
             with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
                 tmp_file.write(content)
                 tmp_file.flush()
-                os.fsync(tmp_file.fileno())  
+                os.fsync(tmp_file.fileno())
             os.replace(tmp_path, self._path)
         except BaseException:
-            tmp_path.unlink(missing_ok=True)  
+            tmp_path.unlink(missing_ok=True)
             raise
