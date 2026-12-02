@@ -20,6 +20,7 @@ RUN uv sync --frozen --no-dev --package maintenance --no-install-workspace
 
 COPY common common
 COPY maintenance maintenance
+COPY notifier/pyproject.toml notifier/pyproject.toml
 RUN uv sync --frozen --no-dev --package maintenance --no-editable
 
 # --- Etapa 2: imagen final, mínima y sin root ---------------------------------------

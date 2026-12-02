@@ -88,6 +88,28 @@ services:
           memory: 256M
     stop_grace_period: 5s
 
+    # --- Pasarela de notificaciones: alertas → Telegram -------------------------
+  notifier:
+    build:
+      context: ./edge
+      dockerfile: notifier/Dockerfile
+    image: smartmine/notifier:dev
+    container_name: smartmine-notifier
+    restart: unless-stopped
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_CLIENT_ID: pasarela-notificaciones
+      NODE_ID: pasarela-telegram
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    volumes:
+      # Datos personales: se montan en solo lectura, nunca dentro de la imagen
+      - "./edge/notifier/usuarios.json:/app/usuarios.json:ro"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    stop_grace_period: 5s
+
 # --- Volúmenes con nombre ----------------------------------------------------
 volumes:
   mosquitto_data:

@@ -1,0 +1,1 @@
+"""Pasarela de notificaciones de SmartMine: alertas MQTT a Telegram según el rol."""
