@@ -6,6 +6,7 @@
 .env
 .env.*
 !.env.example
+edge/notifier/usuarios.json
 
 # --- Python ------------------------------------------------------------------
 __pycache__/

@@ -1,0 +1,9 @@
+{
+  "usuarios": [
+    {"nombre": "Ana (Jefa de Turno)", "chat_id": 100000001, "rol": "jefe_turno"},
+    {"nombre": "Luis (Mantenimiento)", "chat_id": 100000002, "rol": "mantenimiento"},
+    {"nombre": "Marta (SSMA)", "chat_id": 100000003, "rol": "ssma"},
+    {"nombre": "Pedro (Logística)", "chat_id": 100000004, "rol": "logistica"},
+    {"nombre": "Ana (Jefa de Turno)", "chat_id": 100000001, "rol": "mantenimiento"}
+  ]
+}
