@@ -1,10 +1,12 @@
 import logging
+from dataclasses import replace
 
 import pytest
 
 from maintenance.domain.machine import MachineState
 from maintenance.domain.prediction import FailurePrediction, FeatureContribution
 from maintenance.domain.reading import MachineReading
+from maintenance.domain.rules import ToolWearRule
 from maintenance.ports import LockoutStoreError
 from maintenance.service import MaintenanceService
 
@@ -120,6 +122,11 @@ def store() -> FakeLockoutStore:
 
 
 @pytest.fixture
+def sensors() -> FakeSensorReader:
+    return FakeSensorReader()
+
+
+@pytest.fixture
 def actuator() -> FakeActuator:
     return FakeActuator()
 
@@ -135,23 +142,24 @@ def clock() -> FakeClock:
 
 
 def build_service(
-    publisher, store, predictor=None, clock=None, actuator=None
+    publisher, store, predictor=None, clock=None, actuator=None, sensors=None
 ) -> MaintenanceService:
     return MaintenanceService(
         MACHINES,
-        FakeSensorReader(),
+        sensors or FakeSensorReader(),
         actuator or FakeActuator(),
         predictor or FakePredictor(),
         publisher,
         store,
         clock=clock or FakeClock(),
         alert_cooldown_s=30.0,
+        rules=(ToolWearRule(),),
     )
 
 
 @pytest.fixture
-def service(publisher, store, predictor, clock, actuator) -> MaintenanceService:
-    return build_service(publisher, store, predictor, clock, actuator)
+def service(publisher, store, predictor, clock, actuator, sensors) -> MaintenanceService:
+    return build_service(publisher, store, predictor, clock, actuator, sensors)
 
 
 # --- latido: telemetría ----------------------------------------------------------
@@ -455,3 +463,61 @@ def test_replace_tool_without_lockout_is_rejected(service, publisher, actuator):
     _, _, outcome, _ = publisher.responses[-1]
     assert outcome == "rechazado"
     assert actuator.calls == []
+
+
+# --- reglas de mantenimiento: avisar al activarse, no en cada latido ---------------
+
+
+def set_wear(sensors: FakeSensorReader, wear_min: float) -> None:
+    sensors.reading = replace(sensors.reading, tool_wear_min=wear_min)
+
+
+def rule_alerts(publisher: FakeEventPublisher) -> list[tuple[str, dict]]:
+    return [alert for alert in publisher.alerts if alert[1]["tipo"] == "sustituir_herramienta"]
+
+
+def test_worn_tool_publishes_preventive_alert_following_contract(service, publisher, sensors):
+    set_wear(sensors, 210.0)
+    service.tick()
+    assert rule_alerts(publisher)[0] == (
+        "trituradora-01",
+        {
+            "tipo": "sustituir_herramienta",
+            "categoria": "mantenimiento_preventivo",
+            "gravedad": "media",
+            "mensaje": "Herramienta con 210 min de desgaste: sustituirla (límite 200 min)",
+            "desgaste_herramienta_min": 210.0,
+            "limite_min": 200.0,
+        },
+    )
+
+
+def test_no_preventive_alert_below_the_limit(service, publisher, sensors):
+    set_wear(sensors, 199.0)
+    service.tick()
+    assert rule_alerts(publisher) == []
+
+
+def test_preventive_alert_is_not_repeated_while_the_tool_stays_worn(service, publisher, sensors):
+    set_wear(sensors, 210.0)
+    for _ in range(5):
+        service.tick()
+    assert [device_id for device_id, _ in rule_alerts(publisher)] == ["trituradora-01", "cinta-02"]
+
+
+def test_preventive_alert_rearms_after_replacing_the_tool(service, publisher, sensors):
+    set_wear(sensors, 210.0)
+    service.tick()
+    set_wear(sensors, 0.0)  # herramienta nueva
+    service.tick()
+    set_wear(sensors, 205.0)  # se vuelve a gastar
+    service.tick()
+    assert len(rule_alerts(publisher)) == 4  # dos máquinas x dos episodios
+
+
+def test_stopped_machine_with_worn_tool_is_also_warned(service, publisher, sensors):
+    # Un aviso de mantenimiento sirve para planificar, aunque la máquina esté parada
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    set_wear(sensors, 210.0)
+    service.tick()
+    assert "trituradora-01" in [device_id for device_id, _ in rule_alerts(publisher)]

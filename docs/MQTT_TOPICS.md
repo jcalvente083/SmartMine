@@ -24,8 +24,11 @@ Patrón: `smartmine/<modulo>/<id_dispositivo>/<tipo_mensaje>`
    - Cada nodo responde con un ACK por actuador.
 5. **Estado de los nodos:** Cada nodo publica su disponibilidad en `smartmine/<modulo>/<node_id>/estado` (ej. `smartmine/mantenimiento/nodo-mantenimiento/estado`). El payload es **texto plano**: `online` u `offline`. Siempre retenido y con QoS 1. El `offline` se publica como *Last Will* (caída inesperada) y también de forma explícita en una parada ordenada.
 6. **Respuestas:** `device_id` y `timestamp` los añade siempre el nodo. El campo `detalle` explica el motivo cuando el resultado es `rechazado` o `error`, y puede ir vacío cuando es `ejecutado`.
-7. **Alertas:** todas las alertas comparten los campos `tipo`, `categoria`, `gravedad` y `mensaje` (texto legible para el operador). Un nodo emite **una alerta por episodio**, no una por latido: tras avisar, guarda un periodo de silencio por dispositivo (30 s por defecto en Mantenimiento, configurable con `ALERT_COOLDOWN_S`). El acuse de recibo y la escalada son responsabilidad del SCADA y del notificador, no del nodo (ISA-18.2).
-8. **Candado LOTO (Mantenimiento):** `iniciar_mantenimiento` solo se acepta con la máquina detenida (`parada` o `emergencia`). Mientras el candado está puesto, `start` se rechaza. El candado sobrevive a la emergencia, al rearme y al reinicio del nodo (se persiste en disco), y solo lo retira `finalizar_mantenimiento`. Si el nodo no puede leer los candados guardados al arrancar, bloquea todas las máquinas (*fail-safe*).
+7. **Alertas:** todas las alertas comparten los campos `tipo`, `categoria`, `gravedad` y `mensaje` (texto legible para el operador). Un nodo emite **una alerta por episodio**, no una por latido:
+   - **Alertas de modelos** (valores que suben y bajan): tras avisar, periodo de silencio por dispositivo (30 s por defecto en Mantenimiento, configurable con `ALERT_COOLDOWN_S`).
+   - **Alertas de reglas** (condiciones que se mantienen, como el desgaste): se avisa una sola vez al **entrar** en la condición, y no se repite hasta haber salido de ella (detección de flanco).
+   - El acuse de recibo y la escalada son responsabilidad del SCADA y del notificador, no del nodo (ISA-18.2).
+8. **Candado LOTO (Mantenimiento):** `iniciar_mantenimiento` solo se acepta con la máquina detenida (`parada` o `emergencia`). Mientras el candado está puesto, `start` se rechaza. `sustituir_herramienta` **solo se acepta con el candado puesto** (cambiar la herramienta exige tener las manos dentro de la máquina) y pone su desgaste a 0. El candado sobrevive a la emergencia, al rearme y al reinicio del nodo (se persiste en disco), y solo lo retira `finalizar_mantenimiento`. Si el nodo no puede leer los candados guardados al arrancar, bloquea todas las máquinas (*fail-safe*).
 
 ## Suscripciones Clave
 - **Telegraf (Base de datos):** `smartmine/+/+/telemetria`
@@ -33,7 +36,7 @@ Patrón: `smartmine/<modulo>/<id_dispositivo>/<tipo_mensaje>`
 - **Emergencia Global:** `smartmine/global/all/comando` (Todos los actuadores se suscriben aquí).
 
 ## Vocabulario Cerrado
-- **Comandos permitidos (`comando`):** `start`, `stop`, `estop`, `reset`, `iniciar_mantenimiento`, `finalizar_mantenimiento`, `activar_aspersores`, `nueva_tarea`, `permitir`, `denegar`.
+- **Comandos permitidos (`comando`):** `start`, `stop`, `estop`, `reset`, `iniciar_mantenimiento`, `finalizar_mantenimiento`, `sustituir_herramienta`, `activar_aspersores`, `nueva_tarea`, `permitir`, `denegar`.
 - **Resultados de respuesta (`resultado`):** `ejecutado`, `rechazado`, `error`.
 - **Origen de los comandos (`origen`):** `scada_dashboard`, `telegram_bot`.
 - **Modo de operación (`modo_operacion`) en Mantenimiento:** `operando`, `parada`, `emergencia`. Con la máquina parada o en emergencia, `velocidad_rpm` y `torque_nm` valen 0, pero las temperaturas y el desgaste se siguen enviando.
@@ -41,7 +44,8 @@ Patrón: `smartmine/<modulo>/<id_dispositivo>/<tipo_mensaje>`
   - `bloqueo_loto`: `1` con el candado LOTO puesto, `0` sin él. Entero y no booleano, porque el parser JSON de Telegraf descarta los booleanos.
   - `probabilidad_fallo`: probabilidad de fallo de proceso (0 a 1, 4 decimales) estimada por el modelo. **Solo aparece con la máquina en `operando`**: parada, no se predice.
 - **Alertas (`tipo` / `categoria` / `gravedad`):**
-  - Mantenimiento: `riesgo_fallo` / `mantenimiento_predictivo` / `alta`. Campos propios: `probabilidad`, `umbral` (el elegido al entrenar el modelo) y `causas` (hasta 3 variables que más empujan hacia el fallo, con su `contribucion` SHAP en log-odds).
+  - Mantenimiento, predicción: `riesgo_fallo` / `mantenimiento_predictivo` / `alta`. Campos propios: `probabilidad`, `umbral` (el elegido al entrenar el modelo) y `causas` (hasta 3 variables que más empujan hacia el fallo, con su `contribucion` SHAP en log-odds).
+  - Mantenimiento, regla preventiva: `sustituir_herramienta` / `mantenimiento_preventivo` / `media`. Campos propios: `desgaste_herramienta_min` y `limite_min` (200 por defecto, configurable con `TOOL_WEAR_LIMIT_MIN`).
 - **Parámetros específicos por comando:**
   - `nueva_tarea`: Requiere `destino_x` (número) y `destino_y` (número).
   - `permitir` / `denegar`: Requieren `solicitud_id` (UUID v4) para identificar la solicitud de acceso asociada.
@@ -100,6 +104,19 @@ Patrón: `smartmine/<modulo>/<id_dispositivo>/<tipo_mensaje>`
     {"variable": "rotational_speed_rpm", "contribucion": 3.42},
     {"variable": "air_temperature_k", "contribucion": 0.401}
   ]
+}
+```
+**Topic (Alerta - Mantenimiento preventivo):** `smartmine/mantenimiento/trituradora-01/alerta`
+```json
+{
+  "device_id": "trituradora-01",
+  "timestamp": 1796212480123,
+  "tipo": "sustituir_herramienta",
+  "categoria": "mantenimiento_preventivo",
+  "gravedad": "media",
+  "mensaje": "Herramienta con 200 min de desgaste: sustituirla (límite 200 min)",
+  "desgaste_herramienta_min": 200.0,
+  "limite_min": 200.0
 }
 ```
 

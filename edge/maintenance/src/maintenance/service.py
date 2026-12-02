@@ -6,7 +6,7 @@ ni del modelo de ML que hay detrás del predictor.
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import ClassVar
 
@@ -18,6 +18,7 @@ from maintenance.domain.machine import (
 )
 from maintenance.domain.prediction import FailurePrediction
 from maintenance.domain.reading import MachineReading
+from maintenance.domain.rules import MaintenanceRule, RuleAlert
 from maintenance.ports import (
     FailurePredictor,
     LockoutStore,
@@ -60,6 +61,7 @@ class MaintenanceService:
         *,
         clock: Callable[[], float] = time.monotonic,
         alert_cooldown_s: float = 30.0,
+        rules: Sequence[MaintenanceRule] = (),
     ) -> None:
         """Crea el servicio.
 
@@ -67,6 +69,7 @@ class MaintenanceService:
             machines: id de cada máquina → tipo de producto que procesa ("L", "M" o "H").
             clock: reloj para el periodo de silencio de las alertas (inyectable en pruebas).
             alert_cooldown_s: segundos sin repetir la alerta de una misma máquina.
+            rules: reglas de mantenimiento que se evalúan en cada latido.
         """
         self._product_types = dict(machines)
         self._sensors = sensors
@@ -77,6 +80,8 @@ class MaintenanceService:
         self._clock = clock
         self._alert_cooldown_s = alert_cooldown_s
         self._last_alert_at: dict[str, float] = {}  # Hora de la última alerta de cada máquina
+        self._rules = tuple(rules)
+        self._active_rules: set[tuple[str, MaintenanceRule]] = set()  # (máquina, regla) ya avisadas
         # Al final: necesita el almacén ya asignado para restaurar los candados
         self._machines = self._build_machines(machines)
         # Al arrancar, cada máquina física tiene que quedar como dice el dominio
@@ -121,6 +126,7 @@ class MaintenanceService:
 
             if prediction is not None:
                 self._alert_if_needed(machine.machine_id, prediction)
+            self._evaluate_rules(machine.machine_id, reading)
 
     def handle_command(self, machine_id: str, command_id: str, command: str) -> None:
         """Aplica un comando a una máquina y responde siempre con un ACK."""
@@ -213,6 +219,32 @@ class MaintenanceService:
                 {"variable": cause.feature, "contribucion": round(cause.contribution, 3)}
                 for cause in prediction.top_contributions
             ],
+        }
+
+    def _evaluate_rules(self, machine_id: str, reading: MachineReading) -> None:
+        """Avisa una vez cuando una regla se activa, y la rearma cuando deja de cumplirse."""
+        # Detección de flanco: el desgaste solo sube, así que un silencio por tiempo avisaría
+        # una y otra vez durante horas. Se avisa al entrar en la condición y no se repite
+        # hasta haber salido de ella (por ejemplo, tras sustituir la herramienta).
+        for rule in self._rules:
+            key = (machine_id, rule)
+            if not rule.is_active(reading):
+                self._active_rules.discard(key)
+                continue
+            if key in self._active_rules:
+                continue
+            self._active_rules.add(key)
+            self._publisher.publish_alert(machine_id, self._rule_alert(rule.alert(reading)))
+
+    @staticmethod
+    def _rule_alert(alert: RuleAlert) -> dict:
+        """Mensaje de alerta de una regla, según el contrato MQTT."""
+        return {
+            "tipo": alert.kind,
+            "categoria": alert.category,
+            "gravedad": alert.severity,
+            "mensaje": alert.message,
+            **alert.details,
         }
 
     def _build_machines(self, machine_ids: Iterable[str]) -> dict[str, Machine]:

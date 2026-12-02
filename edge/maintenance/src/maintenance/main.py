@@ -17,6 +17,7 @@ from maintenance.adapters.json_lockout_store import JsonFileLockoutStore
 from maintenance.adapters.lightgbm_predictor import LightGbmPredictor
 from maintenance.adapters.null_actuator import NullActuator
 from maintenance.adapters.timeseries_simulator import TimeSeriesSimulator
+from maintenance.domain.rules import ToolWearRule
 from maintenance.ml.features import TYPE_CODES
 from maintenance.ports import MachineActuator, SensorReader
 from maintenance.service import MaintenanceService
@@ -62,6 +63,7 @@ def main() -> None:
     sim_speed = env_float("SIM_SPEED", 0.25)
     model_path = Path(env_str("MODEL_PATH", str(DEFAULT_MODEL)))
     alert_cooldown_s = env_float("ALERT_COOLDOWN_S", 30.0)
+    tool_wear_limit_min = env_float("TOOL_WEAR_LIMIT_MIN", 200.0)
     settings = MqttSettings(
         host=env_str("MQTT_HOST", "localhost"),
         port=env_int("MQTT_PORT", 1883),
@@ -84,6 +86,7 @@ def main() -> None:
         mqtt_adapter,
         lockout_store,
         alert_cooldown_s=alert_cooldown_s,
+        rules=(ToolWearRule(threshold_min=tool_wear_limit_min),),
     )
 
     # --- El hilo de paho solo encola; el dominio se ejecuta únicamente en el hilo principal
