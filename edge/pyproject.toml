@@ -3,6 +3,7 @@
 members = [
     "common",
     "maintenance",
+    "notifier",
 ]
 
 # --- Ruff: formato y revisión de estilo para todo el workspace ----------------------
@@ -22,4 +23,5 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["maintenance", "smartmine_common"]
+
+known-first-party = ["maintenance", "notifier", "smartmine_common"]
