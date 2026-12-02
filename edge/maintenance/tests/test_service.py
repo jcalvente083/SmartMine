@@ -373,11 +373,56 @@ def test_alert_is_not_repeated_during_cooldown(service, publisher, predictor, cl
     assert len(publisher.alerts) == 1
 
 
-def test_alert_is_repeated_after_cooldown(service, publisher, predictor, clock):
+def test_long_risk_episode_alerts_only_once(service, publisher, predictor, clock):
+    predictor.probabilities["H"] = 0.9
+    for _ in range(5):
+        service.tick()
+        clock.now += 30.0  # aunque venza el silencio, el episodio sigue
+    assert len(publisher.alerts) == 1
+
+
+def test_probability_oscillating_around_threshold_does_not_repeat(
+    service, publisher, predictor, clock
+):
+    for probability in (0.75, 0.65, 0.75, 0.6, 0.8):  # nunca baja de 0,5
+        predictor.probabilities["H"] = probability
+        service.tick()
+        clock.now += 30.0
+    assert len(publisher.alerts) == 1
+
+
+def test_new_episode_after_clearing_alerts_again(service, publisher, predictor, clock):
     predictor.probabilities["H"] = 0.9
     service.tick()
+    predictor.probabilities["H"] = 0.3  # baja de 0,5: el episodio termina
     clock.now += 30.0
     service.tick()
+    predictor.probabilities["H"] = 0.9  # empieza otro
+    clock.now += 30.0
+    service.tick()
+    assert len(publisher.alerts) == 2
+
+
+def test_new_episode_within_cooldown_is_not_alerted(service, publisher, predictor, clock):
+    predictor.probabilities["H"] = 0.9
+    service.tick()
+    predictor.probabilities["H"] = 0.3
+    clock.now += 5.0
+    service.tick()
+    predictor.probabilities["H"] = 0.9
+    clock.now += 5.0
+    service.tick()
+    assert len(publisher.alerts) == 1  # el silencio mínimo sigue protegiendo
+
+
+def test_stopping_the_machine_ends_the_risk_episode(service, publisher, predictor, clock):
+    predictor.probabilities["H"] = 0.9
+    service.tick()
+    service.handle_command("trituradora-01", "cmd-1", "stop")
+    service.tick()
+    service.handle_command("trituradora-01", "cmd-2", "start")
+    clock.now += 30.0
+    service.tick()  # vuelve a arrancar en riesgo: es un episodio nuevo
     assert len(publisher.alerts) == 2
 
 

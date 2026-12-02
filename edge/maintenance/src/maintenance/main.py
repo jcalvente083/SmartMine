@@ -63,6 +63,7 @@ def main() -> None:
     sim_speed = env_float("SIM_SPEED", 0.25)
     model_path = Path(env_str("MODEL_PATH", str(DEFAULT_MODEL)))
     alert_cooldown_s = env_float("ALERT_COOLDOWN_S", 30.0)
+    risk_clear_probability = env_float("RISK_CLEAR_PROBABILITY", 0.5)
     tool_wear_limit_min = env_float("TOOL_WEAR_LIMIT_MIN", 200.0)
     settings = MqttSettings(
         host=env_str("MQTT_HOST", "localhost"),
@@ -86,6 +87,7 @@ def main() -> None:
         mqtt_adapter,
         lockout_store,
         alert_cooldown_s=alert_cooldown_s,
+        risk_clear_probability=risk_clear_probability,
         rules=(ToolWearRule(threshold_min=tool_wear_limit_min),),
     )
 

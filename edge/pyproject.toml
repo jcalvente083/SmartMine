@@ -6,6 +6,9 @@ members = [
     "notifier",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["maintenance/tests", "notifier/tests"]
+
 # --- Ruff: formato y revisión de estilo para todo el workspace ----------------------
 [tool.ruff]
 line-length = 100

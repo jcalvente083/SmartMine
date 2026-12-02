@@ -61,6 +61,7 @@ class MaintenanceService:
         *,
         clock: Callable[[], float] = time.monotonic,
         alert_cooldown_s: float = 30.0,
+        risk_clear_probability: float = 0.5,
         rules: Sequence[MaintenanceRule] = (),
     ) -> None:
         """Crea el servicio.
@@ -68,7 +69,9 @@ class MaintenanceService:
         Args:
             machines: id de cada máquina → tipo de producto que procesa ("L", "M" o "H").
             clock: reloj para el periodo de silencio de las alertas (inyectable en pruebas).
-            alert_cooldown_s: segundos sin repetir la alerta de una misma máquina.
+            alert_cooldown_s: segundos mínimos entre dos alertas de riesgo de una misma máquina.
+            risk_clear_probability: por debajo de esta probabilidad, un episodio de riesgo se da
+                por terminado (histéresis: entra con el umbral del modelo, sale con este valor).
             rules: reglas de mantenimiento que se evalúan en cada latido.
         """
         self._product_types = dict(machines)
@@ -80,6 +83,8 @@ class MaintenanceService:
         self._clock = clock
         self._alert_cooldown_s = alert_cooldown_s
         self._last_alert_at: dict[str, float] = {}  # Hora de la última alerta de cada máquina
+        self._risk_clear_probability = risk_clear_probability
+        self._at_risk: set[str] = set()  # Máquinas con un episodio de riesgo en curso
         self._rules = tuple(rules)
         self._active_rules: set[tuple[str, MaintenanceRule]] = set()  # (máquina, regla) ya avisadas
         # Al final: necesita el almacén ya asignado para restaurar los candados
@@ -109,6 +114,8 @@ class MaintenanceService:
                 prediction = self._predict(machine.machine_id, reading)
             else:
                 reading = replace(reading, rotational_speed_rpm=0, torque_nm=0)
+                # Parada, el episodio de riesgo termina: si vuelve a arrancar en riesgo, se avisa
+                self._at_risk.discard(machine.machine_id)
 
             telemetry = {
                 "temperatura_aire_k": reading.air_temperature_k,
@@ -191,12 +198,25 @@ class MaintenanceService:
             return None
 
     def _alert_if_needed(self, machine_id: str, prediction: FailurePrediction) -> None:
-        """Publica una alerta si hay riesgo y la máquina no está en su periodo de silencio."""
+        """Publica una alerta al empezar un episodio de riesgo, no en cada latido.
+
+        Histéresis: el episodio empieza al alcanzar el umbral del modelo y solo termina al bajar
+        de risk_clear_probability. Una probabilidad que oscila alrededor del umbral no repite la
+        alerta. Además, entre dos alertas de la misma máquina pasa al menos alert_cooldown_s.
+        """
+        # Con datos continuos, un episodio dura muchos latidos: sin histéresis, el aviso se
+        # repetiría cada vez que vence el silencio (fatiga de alarmas)
+        if machine_id in self._at_risk:
+            if prediction.probability < self._risk_clear_probability:
+                self._at_risk.discard(machine_id)  # Episodio terminado: se rearma
+            return
+
         if not prediction.is_failure_risk:
             return
 
-        # Una alerta por episodio, no una por latido (fatiga de alarmas). El acuse de recibo
-        # y la escalada son cosa del SCADA y del notificador, no del edge.
+        # Empieza un episodio. Se marca aunque el silencio impida avisar, para no avisar a
+        # mitad de un episodio que ya empezó
+        self._at_risk.add(machine_id)
         now = self._clock()
         last_alert_at = self._last_alert_at.get(machine_id)
         if last_alert_at is not None and now - last_alert_at < self._alert_cooldown_s:
